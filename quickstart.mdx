@@ -1,80 +1,174 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+title: Quickstart
+description: Get the Polymarket bot running in minutes with real-time BTC price predictions
 ---
 
-## Get started in three steps
+Get the Polymarket Bot tracking BTC 5-minute markets in under 5 minutes.
 
-Get your documentation site running locally and make your first customization.
+<Steps>
+  <Step title="Clone and install">
+    ```bash
+    git clone <your-repo-url>
+    cd polymarket-bot
+    pnpm install
+    ```
 
-### Step 1: Set up your local environment
+    The bot requires only two dependencies:
+    - `ws` - WebSocket client for Chainlink price feed
+    - `chalk` - Terminal UI colors
+  </Step>
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+  <Step title="Start tracking">
+    Launch the bot to begin monitoring live BTC markets:
 
-### Step 2: Deploy your changes
+    ```bash
+    pnpm start
+    ```
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+    You'll see the real-time interface with:
+    - Live BTC price from Polymarket's Chainlink oracle
+    - Strike price for the current 5-minute interval
+    - Model prediction (UP/DOWN with confidence)
+    - Market probability vs model probability
+    - Expected Value and edge calculations
+    - Rolling accuracy stats
+  </Step>
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+  <Step title="Watch predictions">
+    The bot updates every second. Each 5-minute interval:
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+    1. **Monitors** live BTC price via WebSocket
+    2. **Fetches** strike price from Vatic Trading API
+    3. **Predicts** probability using Black-Scholes + momentum
+    4. **Compares** model vs market to find +EV opportunities
+    5. **Records** 30+ fields including predictions, results, and risk metrics
 
-### Step 3: Go live
+    <Note>
+      The bot tracks two prediction snapshots:
+      - **Early 1m** - Captured 60 seconds before close (trading signal)
+      - **Pr 30s** - Captured 30 seconds before close (final prediction)
+    </Note>
+  </Step>
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+  <Step title="Generate reports">
+    After running for a session, generate a daily performance report:
+
+    ```bash
+    pnpm report
+    ```
+
+    Or analyze a specific date:
+
+    ```bash
+    node src/reporter/daily.js 2026-02-23
+    ```
+
+    Reports include:
+    - Brier Score (calibration quality)
+    - Log Loss and Murphy decomposition
+    - Accuracy by confidence bands
+    - PnL tracking with Kelly bet sizing
+    - Runs test for prediction randomness
+  </Step>
+</Steps>
+
+## Understanding the output
+
+### Live header
+
+```
+  GROWTHLY MARKET BOT
++----------------------------------------------------------------------+
+|   BTC Price: $64,232.02   Strike: $64,355.45   Time: 2:56   [LIVE]   |
+|   Prediction: v DN 85%   ABSTENCION   (insufficient_margin)          |
+|   Market: 10.0%  EV: +9.7%  Edge: -8.7pp  [POLY]                     |
+|   Bankroll: $100.00  Drawdown: 0.0% [GREEN]  Bet: --  Kelly a: --    |
++----------------------------------------------------------------------+
+```
+
+<Tabs>
+  <Tab title="Price & prediction">
+    - **BTC Price** - Live price from Chainlink (green if above strike)
+    - **Strike** - Target price for current interval
+    - **Time** - Countdown to interval close
+    - **Prediction** - Model output with confidence (e.g., "v DN 85%" = 85% confident DOWN)
+  </Tab>
+
+  <Tab title="Market analysis">
+    - **Market** - Polymarket UP token price (market's implied probability)
+    - **EV** - Expected Value of best bet (model vs market)
+    - **Edge** - `p - q` in percentage points (model advantage)
+    - **[POLY]** - Market data source indicator
+  </Tab>
+
+  <Tab title="Risk management">
+    - **Bankroll** - Current trading capital
+    - **Drawdown** - Distance from high-water mark (GREEN/YELLOW/RED/CRITICAL)
+    - **Bet** - Suggested bet size from fractional Kelly criterion
+    - **Kelly a** - Alpha fraction based on Brier Score tier
+  </Tab>
+</Tabs>
+
+### Prediction format
+
+```
+^ UP 80%   →  80% confident it goes UP
+v DN 95%   →  95% confident it goes DOWN  
+v DN 55%   →  55% confident it goes DOWN (low confidence)
+```
+
+### History table
+
+```
++----+-------------+-------------+---------+-----------+------+------+------+-----------+------+
+| #  | Target      | Final       | Result  | Early 1m  | E.Ac | q    | Bet  | Pr 30s    | F.Ac |
++----+-------------+-------------+---------+-----------+------+------+------+-----------+------+
+| 60 | $64,119.86  | $64,195.42  | UP      | ^ UP 92%  | OK   | 90%  | --   | ^ UP 71%  | OK   |
+| 61 | $64,195.42  | $64,158.04  | DOWN    | v DN 65%  | OK   | 55%  | --   | v DN 98%  | OK   |
+| 62 | $64,149.11  | $64,231.85  | UP      | ^ UP 98%  | OK   | 95%  | --   | ^ UP 99%  | OK   |
++----+-------------+-------------+---------+-----------+------+------+------+-----------+------+
+  62 resolved | 26 UP | 36 DN | Final: 86% (43/50) | Early 1m: 87% (45/52) | Abstain: 10
+```
+
+| Column | Description |
+|--------|-------------|
+| **#** | Sequential interval number |
+| **Target** | Strike price for this interval |
+| **Final** | BTC price at interval close |
+| **Result** | UP (closed above strike) or DOWN (closed below) |
+| **Early 1m** | Prediction at 60 seconds before close (trading metric) |
+| **E.Ac** | Early accuracy - OK if correct, MISS if wrong |
+| **q** | Polymarket UP token price (market probability) |
+| **Bet** | Bet size in USD from Kelly criterion |
+| **Pr 30s** | Prediction at 30 seconds before close |
+| **F.Ac** | Final accuracy - OK if correct, MISS if wrong |
 
 ## Next steps
 
-Now that you have your docs running, explore these key features:
-
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Installation" icon="download" href="/installation">
+    Detailed setup with Node.js and prerequisites
+  </Card>
+  
+  <Card title="Configuration" icon="gear" href="/configuration/config-reference">
+    Customize parameters, risk settings, and data feeds
+  </Card>
+  
+  <Card title="How it works" icon="brain" href="/concepts/how-predictions-work">
+    Black-Scholes models, EWMA volatility, and momentum analysis
+  </Card>
+  
+  <Card title="Reports" icon="chart-line" href="/guides/daily-reports">
+    Understanding Brier Score, Murphy decomposition, and performance metrics
+  </Card>
 </CardGroup>
 
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>
+## Dev mode
+
+Development mode with auto-reload on file changes:
+
+```bash
+pnpm dev
+```
+
+This runs `node --watch src/index.js` and automatically restarts the bot when you modify source files.

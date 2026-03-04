@@ -1,0 +1,778 @@
+---
+title: 'Troubleshooting'
+description: 'Common issues, error messages, and solutions for the Polymarket Bot'
+---
+
+## Connection Issues
+
+### WebSocket Disconnects
+
+<Accordion title="[OFF] status in header">
+**Symptom:** Connection status shows `[OFF]` in red
+
+**Cause:**
+- Chainlink WebSocket disconnected
+- Network connectivity issue
+- Polymarket API downtime
+
+**Solution:**
+
+<Steps>
+  <Step title="Check network">
+    ```bash
+    ping ws-live-data.polymarket.com
+    ```
+  </Step>
+  
+  <Step title="Restart bot">
+    The bot has auto-reconnect logic, but manual restart helps:
+    ```bash
+    # Stop with Ctrl+C
+    pnpm start
+    ```
+  </Step>
+  
+  <Step title="Check logs">
+    Look for WebSocket errors:
+    ```bash
+    cat data/logs/$(date +%Y-%m-%d).log | grep "WebSocket"
+    ```
+  </Step>
+</Steps>
+
+**Prevention:**
+WebSocket client in `src/feeds/chainlink.js:25` has built-in reconnection. If reconnects fail repeatedly, check your firewall settings.
+</Accordion>
+
+<Accordion title="[POLY OFF] in market line">
+**Symptom:** Polymarket status shows `[POLY OFF]` in red
+
+**Cause:**
+- Polymarket CLOB API unavailable
+- Rate limiting
+- Market not active yet
+
+**Solution:**
+
+1. **Check market availability:**
+   ```bash
+   curl -s "https://gamma-api.polymarket.com/events?active=true&closed=false" | jq .
+   ```
+
+2. **Verify CLOB API:**
+   ```bash
+   curl -s "https://clob.polymarket.com/price?token_id={token}" | jq .
+   ```
+
+3. **Check rate limits:**
+   - Polymarket CLOB: 10 requests/second
+   - Gamma API: 100 requests/minute
+   - Bot implements backoff in `src/feeds/polymarket.js:45`
+
+**Note:** Bot continues running without Polymarket data - predictions work, but no EV/edge calculations.
+</Accordion>
+
+### Missing Strike Price
+
+<Accordion title="Strike shows '--'">
+**Symptom:** Header shows `Strike: --`
+
+**Cause:**
+- Vatic Trading API unavailable
+- Interval timestamp not found in API
+- API key issues (if required)
+
+**Solution:**
+
+1. **Test Vatic API manually:**
+   ```bash
+   TIMESTAMP=$(date -u +%s)
+   curl -s "https://api.vatic.trading/api/v1/targets/${TIMESTAMP}" | jq .
+   ```
+
+2. **Check timestamp alignment:**
+   Vatic uses Unix timestamps rounded to 5-minute intervals:
+   ```javascript
+   // Should be multiple of 300 (5 minutes)
+   const intervalEpoch = Math.floor(Date.now() / 1000 / 300) * 300
+   ```
+
+3. **Fallback mode:**
+   Bot can run without strike price in simulation mode (no trading decisions).
+</Accordion>
+
+## Prediction Issues
+
+### Constant Abstention
+
+<Accordion title="ABSTENCION every interval">
+**Symptom:** Bot never places bets, always shows `ABSTENCION`
+
+**Common reasons:**
+
+| Reason | Fix |
+|--------|-----|
+| `insufficient_data` | Wait for 50+ ticks (2-3 minutes). Check WebSocket is connected. |
+| `dead_zone` | Market is balanced near 50%. Normal behavior. Wait for clearer signal. |
+| `insufficient_margin` | Lower threshold in config: `abstention.minMargin` (default 0.15) |
+| `insufficient_ev` | Lower threshold: `abstention.minEV` (default 0.05) |
+| `cold_streak` | Accuracy dropped &lt;40%. Model is self-protecting. Wait for recovery. |
+| `drawdown_suspension` | Bankroll in RED/CRITICAL. Reduce risk or wait for recovery. |
+| `anomalous_volatility` | High volatility period. Normal safety mechanism. |
+
+**To debug:**
+```bash
+# Check abstention reasons in logs
+cat data/logs/$(date +%Y-%m-%d).log | jq 'select(.abstention != null) | .abstention.reason' | sort | uniq -c
+```
+
+**Adjust config** (`config/default.json`):
+```json
+{
+  "abstention": {
+    "minMargin": 0.10,      // Lower from 0.15 (more aggressive)
+    "minEV": 0.03,          // Lower from 0.05
+    "deadZoneWidth": 0.08,  // Lower from 0.10
+    "volatilityThreshold": 2.5  // Raise from 2.0 (tolerate more vol)
+  }
+}
+```
+
+<Warning>
+Lowering abstention thresholds increases trade frequency but reduces win rate. Only adjust if you understand the risk/reward tradeoff.
+</Warning>
+</Accordion>
+
+<Accordion title="Low confidence predictions (50-60%)">
+**Symptom:** Predictions always show 50-60% confidence
+
+**Cause:**
+- Insufficient price history
+- Low volatility (price flat)
+- Model features not detecting signal
+
+**Diagnostics:**
+
+1. **Check data collection:**
+   ```bash
+   # Count ticks in current interval
+   tail -100 data/logs/$(date +%Y-%m-%d).log | grep "tick" | wc -l
+   ```
+   Should see 50-100 ticks per 5-minute interval.
+
+2. **Check volatility:**
+   Low volatility = low confidence (model can't distinguish UP/DOWN)
+   ```bash
+   # Check recent volatility values
+   tail -50 data/logs/$(date +%Y-%m-%d).log | jq '.volatility.sigma'
+   ```
+
+3. **Review momentum indicators:**
+   ```bash
+   tail -50 data/logs/$(date +%Y-%m-%d).log | jq '.momentum'
+   ```
+
+**Solution:**
+- **If low data:** Wait longer, check WebSocket
+- **If low volatility:** Normal - model won't trade flat markets
+- **If indicators broken:** Check logs for NaN values, restart bot
+</Accordion>
+
+### Incorrect Predictions
+
+<Accordion title="Early 1m accuracy < 70%">
+**Symptom:** Daily report shows Early 1m accuracy below 70%
+
+**Troubleshooting steps:**
+
+<Steps>
+  <Step title="Check sample size">
+    Need 50+ predictions for statistical significance.
+    ```bash
+    jq 'length' data/history.json
+    ```
+  </Step>
+  
+  <Step title="Run daily report">
+    ```bash
+    pnpm report
+    ```
+    Check:
+    - Brier Score (should be &lt;0.25)
+    - Murphy Reliability (should be &lt;0.05)
+    - Confidence bands (high bands should be accurate)
+  </Step>
+  
+  <Step title="Analyze misses">
+    Look at "Fallos del Early 1m" section in report.
+    - Are misses clustered in high volatility?
+    - Are misses when price is near strike?
+    - Are high-confidence predictions failing?
+  </Step>
+  
+  <Step title="Check calibration">
+    Enable Platt calibration:
+    ```json
+    {
+      "calibration": {
+        "enabled": true,
+        "method": "platt"
+      }
+    }
+    ```
+    Restart bot and monitor for 50+ intervals.
+  </Step>
+</Steps>
+
+**Common causes:**
+- **Trending market:** Model assumes mean reversion but market is trending
+  - Solution: Increase momentum weight in config
+- **High volatility:** Predictions less reliable in chaotic markets
+  - Solution: Model already abstains via `anomalous_volatility` - working as intended
+- **Strike proximity:** Hard to predict when price ≈ strike
+  - Solution: Increase `dead_zone` threshold to abstain near 50/50 calls
+</Accordion>
+
+## Data Issues
+
+### Missing History
+
+<Accordion title="Table shows no history rows">
+**Symptom:** Console table is empty or shows very few rows
+
+**Cause:**
+- `data/history.json` missing or corrupted
+- Bot just started (no history yet)
+- Permissions issue
+
+**Solution:**
+
+1. **Check file exists:**
+   ```bash
+   ls -lh data/history.json
+   ```
+
+2. **Verify JSON validity:**
+   ```bash
+   jq . data/history.json > /dev/null && echo "Valid" || echo "Invalid"
+   ```
+
+3. **If corrupted, restore from backup:**
+   ```bash
+   # Bot creates backups in logs
+   cp data/logs/history-backup-*.json data/history.json
+   ```
+
+4. **If missing, create empty array:**
+   ```bash
+   echo '[]' > data/history.json
+   ```
+
+**Prevention:**
+History is persisted after every interval close in `src/tracker/history.js:23`. If you see frequent corruption, check disk space:
+```bash
+df -h
+```
+</Accordion>
+
+<Accordion title="Prediction fields show '--'">
+**Symptom:** Table columns show `--` instead of predictions
+
+**Possible causes:**
+
+| Column | Cause | Fix |
+|--------|-------|-----|
+| **Early 1m** | Bot started &lt;1min before close | Normal - prediction not captured yet |
+| **E.Ac** | No Early 1m prediction | Wait for next interval |
+| **q** | Polymarket data unavailable | Check [POLY] status, see "Connection Issues" |
+| **Bet** | Abstaining | Check abstention reason in header |
+| **Pr 30s** | Bot started &lt;30s before close | Normal - wait for capture |
+| **F.Ac** | Interval still ACTIVE | Normal - accuracy calculated on close |
+</Accordion>
+
+### Log File Issues
+
+<Accordion title="No log files created">
+**Symptom:** `data/logs/` directory empty
+
+**Cause:**
+- Logger not initialized
+- Permissions issue
+- Disk full
+
+**Solution:**
+
+1. **Check directory permissions:**
+   ```bash
+   ls -ld data/logs/
+   # Should be drwxr-xr-x
+   ```
+
+2. **Create directory:**
+   ```bash
+   mkdir -p data/logs
+   chmod 755 data/logs
+   ```
+
+3. **Check disk space:**
+   ```bash
+   df -h .
+   ```
+
+4. **Verify logger config:**
+   In `config/default.json`:
+   ```json
+   {
+     "logging": {
+       "enabled": true,
+       "directory": "data/logs",
+       "level": "info"
+     }
+   }
+   ```
+
+Logger creates daily files: `YYYY-MM-DD.log`
+</Accordion>
+
+## Performance Issues
+
+### High CPU Usage
+
+<Accordion title="Bot using >50% CPU">
+**Symptom:** High CPU usage, fans spinning
+
+**Cause:**
+- Tick logging creating too many writes
+- Console rendering in tight loop
+- Memory leak in WebSocket handler
+
+**Diagnostics:**
+```bash
+# Check process stats
+ps aux | grep node
+
+# Profile with Node.js
+node --prof src/index.js
+# Run for 5 minutes, then Ctrl+C
+node --prof-process isolate-*.log > profile.txt
+```
+
+**Solutions:**
+
+1. **Reduce console refresh rate:**
+   In `src/ui/display.js`, the render is called on every tick.
+   Add throttling:
+   ```javascript
+   // Render max once per second
+   if (Date.now() - lastRender < 1000) return
+   ```
+
+2. **Disable tick logging:**
+   In `config/default.json`:
+   ```json
+   {
+     "logging": {
+       "tickLogging": false
+     }
+   }
+   ```
+
+3. **Reduce history retention:**
+   Display shows last 15 rows only, but full history is loaded:
+   ```javascript
+   // In src/ui/display.js:186
+   const recentHistory = allHistory.slice(-15)  // Already optimized
+   ```
+</Accordion>
+
+### Memory Leaks
+
+<Accordion title="Memory usage grows over time">
+**Symptom:** Bot memory usage increases steadily, eventually crashes
+
+**Cause:**
+- WebSocket event listeners not cleaned up
+- History array growing unbounded
+- Tick data accumulating
+
+**Diagnostics:**
+```bash
+# Monitor memory
+watch -n 5 'ps aux | grep node | grep -v grep'
+
+# Heap snapshot (requires --inspect)
+node --inspect src/index.js
+# Chrome DevTools > Memory > Take Heap Snapshot
+```
+
+**Solutions:**
+
+1. **Restart daily via cron:**
+   ```bash
+   # crontab -e
+   0 0 * * * pkill -f "node.*index.js" && cd /path/to/bot && pnpm start
+   ```
+
+2. **Limit history size:**
+   In `src/tracker/history.js`, add rotation:
+   ```javascript
+   if (history.length > 1000) {
+     history = history.slice(-500)  // Keep last 500
+   }
+   ```
+
+3. **Check WebSocket cleanup:**
+   In `src/feeds/chainlink.js`, ensure:
+   ```javascript
+   ws.on('close', () => {
+     ws.removeAllListeners()  // Clean up
+   })
+   ```
+</Accordion>
+
+## Trading Simulation Issues
+
+### Bet Sizes Too Large
+
+<Accordion title="Kelly suggests 20%+ of bankroll">
+**Symptom:** Bet size exceeds 20% of bankroll
+
+**Cause:**
+- Very high confidence prediction (95%+)
+- Large edge vs market
+- Kelly alpha set too high
+
+**Risk:**
+Large bets increase variance - one wrong prediction = significant loss.
+
+**Solution:**
+
+1. **Lower Kelly alpha:**
+   In `config/default.json`:
+   ```json
+   {
+     "risk": {
+       "kelly": {
+         "tiers": {
+           "excellent": 0.15,  // Lower from 0.25
+           "good": 0.10,
+           "acceptable": 0.05,
+           "poor": 0.02
+         }
+       }
+     }
+   }
+   ```
+
+2. **Add bet size cap:**
+   In `src/risk/position-sizer.js:34`, add:
+   ```javascript
+   const cappedBet = Math.min(kellySuggestion, bankroll * 0.10)  // Max 10%
+   ```
+
+3. **Increase drawdown sensitivity:**
+   ```json
+   {
+     "risk": {
+       "drawdown": {
+         "levels": {
+           "yellow": 0.05,  // Start caution at 5% (was 10%)
+           "red": 0.10,
+           "critical": 0.20
+         }
+       }
+     }
+   }
+   ```
+</Accordion>
+
+### Drawdown Not Recovering
+
+<Accordion title="Stuck in RED/CRITICAL level">
+**Symptom:** Drawdown stays in RED or CRITICAL, no trades executed
+
+**Cause:**
+- String of losses pushed bankroll down
+- High-water mark too high
+- Not enough winning trades to recover
+
+**Understanding drawdown:**
+```javascript
+drawdown = (highWaterMark - currentBankroll) / highWaterMark
+```
+
+To exit RED (20%), bankroll must recover to within 20% of all-time high.
+
+**Solutions:**
+
+1. **Reset high-water mark (CAUTION):**
+   ```javascript
+   // In src/risk/drawdown-tracker.js
+   // Only do this if starting fresh
+   this.highWaterMark = this.bankroll
+   ```
+
+2. **Lower drawdown thresholds:**
+   ```json
+   {
+     "risk": {
+       "drawdown": {
+         "levels": {
+           "red": 0.30,      // Was 0.20
+           "critical": 0.40   // Was 0.30
+         }
+       }
+     }
+   }
+   ```
+   <Warning>This increases risk - bot will keep trading deeper into losses.</Warning>
+
+3. **Wait for recovery:**
+   Drawdown protection is working as intended. Bot needs winning streak to recover naturally.
+
+**Check recovery progress:**
+```bash
+# Last 20 trades
+tail -20 data/history.json | jq '.[] | select(.betSize > 0) | {index, betSize, result, earlyPredictionCorrect}'
+```
+</Accordion>
+
+## Report Generation Issues
+
+<Accordion title="pnpm report returns 'No data'">
+**Symptom:** `pnpm report` outputs "No hay datos para generar reporte."
+
+**Cause:**
+- No intervals closed today
+- `data/history.json` empty or missing
+- Date filter excluding all records
+
+**Solution:**
+
+1. **Check history file:**
+   ```bash
+   jq 'length' data/history.json
+   ```
+   Should show number of intervals.
+
+2. **Check date filtering:**
+   ```bash
+   # Today's records
+   jq "[.[] | select(.closedAt | startswith(\"$(date -u +%Y-%m-%d)\"))]
+ | length" data/history.json
+   ```
+
+3. **Generate for specific date:**
+   ```bash
+   node src/reporter/daily.js 2026-02-23
+   ```
+
+4. **Generate for all data (no date filter):**
+   ```bash
+   # Edit src/reporter/daily.js:317
+   const date = null  // Instead of process.argv[2]
+   node src/reporter/daily.js
+   ```
+</Accordion>
+
+<Accordion title="Report not appearing in Obsidian">
+**Symptom:** Report generated but not visible in Obsidian vault
+
+**Cause:**
+- Vault path misconfigured
+- Obsidian not synced
+- File permissions
+
+**Solution:**
+
+1. **Verify vault path:**
+   In `src/reporter/daily.js:9-10`:
+   ```javascript
+   const VAULT_ROOT = '/Users/rperaza/Library/Mobile Documents/...'
+   const VAULT_DEST = 'joicodev/ideas/polymarket/reports'
+   ```
+   
+   Check path exists:
+   ```bash
+   ls -la "$VAULT_ROOT/$VAULT_DEST/"
+   ```
+
+2. **Check file was created:**
+   ```bash
+   ls -lh "$VAULT_ROOT/$VAULT_DEST/reporte-$(date +%Y-%m-%d).md"
+   ```
+
+3. **Force Obsidian refresh:**
+   - Open Obsidian
+   - Command Palette (Cmd+P)
+   - "Reload app without saving"
+
+4. **Check iCloud sync:**
+   Obsidian uses iCloud - sync can take 1-2 minutes.
+</Accordion>
+
+## Configuration Issues
+
+<Accordion title="Config changes not taking effect">
+**Symptom:** Modified `config/default.json` but bot behavior unchanged
+
+**Cause:**
+- Bot not restarted
+- Config cache
+- Syntax error in JSON
+
+**Solution:**
+
+1. **Validate JSON:**
+   ```bash
+   jq . config/default.json > /dev/null && echo "Valid" || echo "Invalid"
+   ```
+
+2. **Check config loading:**
+   ```bash
+   # Bot loads config on startup
+   grep "Config loaded" data/logs/$(date +%Y-%m-%d).log
+   ```
+
+3. **Restart bot:**
+   ```bash
+   # Stop with Ctrl+C
+   pnpm start
+   ```
+
+4. **Verify config in logs:**
+   ```bash
+   # Check what config was loaded
+   head -50 data/logs/$(date +%Y-%m-%d).log | jq '.config'
+   ```
+</Accordion>
+
+## Emergency Procedures
+
+<Accordion title="Bot is making bad trades">
+**Immediate actions:**
+
+<Steps>
+  <Step title="Stop the bot">
+    ```bash
+    # Ctrl+C or:
+    pkill -f "node.*index.js"
+    ```
+  </Step>
+  
+  <Step title="Backup current state">
+    ```bash
+    cp data/history.json data/history-backup-$(date +%Y%m%d-%H%M%S).json
+    cp config/default.json config/default-backup-$(date +%Y%m%d-%H%M%S).json
+    ```
+  </Step>
+  
+  <Step title="Analyze recent performance">
+    ```bash
+    pnpm report
+    ```
+    Check:
+    - Early 1m accuracy
+    - Recent misses
+    - Drawdown level
+  </Step>
+  
+  <Step title="Increase abstention thresholds">
+    Make bot more conservative:
+    ```json
+    {
+      "abstention": {
+        "minMargin": 0.20,
+        "minEV": 0.08
+      }
+    }
+    ```
+  </Step>
+  
+  <Step title="Restart in monitor-only mode">
+    Comment out trade execution code, run read-only to collect data without risk.
+  </Step>
+</Steps>
+</Accordion>
+
+## Getting Help
+
+<CardGroup cols={2}>
+  <Card title="Check Logs" icon="file-lines">
+    ```bash
+    tail -100 data/logs/$(date +%Y-%m-%d).log | jq .
+    ```
+  </Card>
+  
+  <Card title="Generate Report" icon="chart-bar">
+    ```bash
+    pnpm report
+    ```
+  </Card>
+  
+  <Card title="Inspect State" icon="magnifying-glass">
+    ```bash
+    jq '.[-5:]' data/history.json
+    ```
+  </Card>
+  
+  <Card title="Test APIs" icon="globe">
+    ```bash
+    # Chainlink
+    wscat -c wss://ws-live-data.polymarket.com
+    
+    # Vatic
+    curl -s https://api.vatic.trading/api/v1/targets/$(date +%s) | jq .
+    ```
+  </Card>
+</CardGroup>
+
+## Common Error Messages
+
+| Error | Meaning | Solution |
+|-------|---------|----------|
+| `WebSocket closed unexpectedly` | Chainlink feed disconnected | Auto-reconnects, check network |
+| `Strike price not available` | Vatic API returned 404 | Interval may not exist yet, wait 30s |
+| `Insufficient data for prediction` | < 50 ticks collected | Wait longer, check WebSocket |
+| `NaN detected in volatility` | Math error in calculation | Check for zero variance, restart |
+| `Market data not available` | Polymarket CLOB down | Bot continues, no EV calcs |
+| `ENOSPC: no space left on device` | Disk full | Clean up old logs, increase storage |
+
+## Diagnostic Commands
+
+<CodeGroup>
+```bash Check bot status
+ps aux | grep node
+netstat -an | grep ESTABLISHED | grep polymarket
+```
+
+```bash Analyze history
+jq '. | {total: length, ups: [.[] | select(.result=="UP")] | length, accuracy: ([.[] | select(.earlyPredictionCorrect==true)] | length) / ([.[] | select(.earlyPredictionCorrect!=null)] | length)}' data/history.json
+```
+
+```bash Monitor live
+tail -f data/logs/$(date +%Y-%m-%d).log | jq 'select(.level=="error" or .level=="warn")'
+```
+
+```bash Test dependencies
+node -e "import('ws').then(()=>console.log('ws OK'))"
+node -e "import('chalk').then(()=>console.log('chalk OK'))"
+```
+</CodeGroup>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Reading Output" icon="eye" href="/guides/reading-output">
+    Understand the console display
+  </Card>
+  <Card title="Daily Reports" icon="chart-line" href="/guides/daily-reports">
+    Deep dive into performance metrics
+  </Card>
+  <Card title="Configuration" icon="gear" href="/configuration/config-reference">
+    Full config reference and tuning guide
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/prediction-engine">
+    Internal API documentation
+  </Card>
+</CardGroup>

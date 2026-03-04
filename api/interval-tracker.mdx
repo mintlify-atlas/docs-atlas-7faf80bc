@@ -1,0 +1,573 @@
+---
+title: Interval Tracker & History
+description: IntervalTracker manages 5-minute interval lifecycle and records predictions. HistoryStore persists interval data to disk.
+---
+
+## Overview
+
+The interval tracking system manages the lifecycle of 5-minute trading intervals:
+
+- **IntervalTracker**: State machine that detects epoch transitions, captures prediction snapshots, evaluates outcomes, and triggers callbacks
+- **HistoryStore**: Persistence layer for interval records (JSON file on disk)
+
+Together they provide a complete audit trail of all predictions, outcomes, and trading decisions.
+
+---
+
+## IntervalTracker
+
+Interval lifecycle manager - tracks 5-minute interval transitions, closes finished intervals with results, and starts new ones.
+
+**Source:** `src/tracker/interval.js:58`
+
+### Constructor
+
+```javascript
+import { IntervalTracker } from './tracker/interval.js'
+
+const tracker = new IntervalTracker({
+  onIntervalClose: async (record) => {
+    console.log(`Interval ${record.index} closed: ${record.result}`)
+    if (record.earlyPredictionCorrect != null) {
+      console.log(`Prediction was ${record.earlyPredictionCorrect ? 'correct' : 'wrong'}`)
+    }
+  },
+  onIntervalStart: (epochTimestamp, index) => {
+    console.log(`Interval ${index} started at epoch ${epochTimestamp}`)
+  }
+})
+```
+
+<ParamField path="opts" type="object">
+  Configuration options (all optional)
+  
+  <ParamField path="opts.onIntervalClose" type="function">
+    Called with the closed IntervalRecord when an interval ends. Can be async. Use this to persist records, feed outcomes to the prediction engine, etc.
+  </ParamField>
+  
+  <ParamField path="opts.onIntervalStart" type="function">
+    Called with `(epochTimestamp: number, index: number)` when a new interval begins. Use this to reset momentum, log transitions, etc.
+  </ParamField>
+</ParamField>
+
+**From src/index.js:**
+```javascript
+// Create interval tracker with lifecycle hooks
+const tracker = new IntervalTracker({
+  onIntervalClose: async (record) => {
+    await store.append(record)
+    
+    // Feed outcome to engine for cold_streak tracking + Platt calibration
+    if (record.earlyPrediction && record.earlyPredictionCorrect != null) {
+      engine.recordOutcome(
+        record.earlyPredictionCorrect, 
+        record.earlyPrediction.probability
+      )
+      
+      // Feed risk tracker
+      drawdownTracker.recordOutcome(
+        record.earlyPredictionCorrect, 
+        record.earlyPrediction.probability
+      )
+      if (record.betSize != null && record.betSize > 0) {
+        drawdownTracker.recordTrade(
+          record.betSize, 
+          record.earlyPredictionCorrect
+        )
+      }
+    }
+  },
+  onIntervalStart: () => {
+    engine.resetMomentum()
+  }
+})
+```
+
+### Methods
+
+#### tick()
+
+Called every second from the main loop.
+
+Detects epoch transitions to close the previous interval and open a new one. Between transitions, keeps the current interval's prediction and strike price up to date.
+
+<ParamField path="params" type="object" required>
+  Tick parameters
+  
+  <ParamField path="params.currentPrice" type="number | null" required>
+    Latest BTC price (null when WebSocket not connected yet)
+  </ParamField>
+  
+  <ParamField path="params.strikePrice" type="number | null" required>
+    Strike from Vatic (null when API failed or hasn't responded yet)
+  </ParamField>
+  
+  <ParamField path="params.prediction" type="object | null" required>
+    Post-filter prediction: `{ probability: number, direction: 'UP'|'DOWN' }` or null. Used for trading data (bet size, EV capture).
+  </ParamField>
+  
+  <ParamField path="params.epochTimestamp" type="number" required>
+    Current 5-minute epoch boundary (seconds, divisible by 300)
+  </ParamField>
+  
+  <ParamField path="params.timeRemainingSeconds" type="number">
+    Seconds left in interval
+  </ParamField>
+  
+  <ParamField path="params.qMarket" type="number | null">
+    Polymarket price for this market (0-1)
+  </ParamField>
+  
+  <ParamField path="params.evResult" type="object | null">
+    EV calculation result: `{ ev, edge, margin, bestSide }` from calculateEV()
+  </ParamField>
+  
+  <ParamField path="params.betResult" type="object | null">
+    Bet sizing result: `{ bet, fullKelly, alpha, side, capped }` from PositionSizer
+  </ParamField>
+  
+  <ParamField path="params.drawdownLevel" type="string | null">
+    Risk level: `'green'` | `'yellow'` | `'red'` | `'critical'` from DrawdownTracker
+  </ParamField>
+  
+  <ParamField path="params.rawPrediction" type="object | null">
+    Model output before trading filters (for recording even when filters abstain): `{ probability, direction, volatility }`
+  </ParamField>
+  
+  <ParamField path="params.abstentionReason" type="string | null">
+    Reason for trading abstention (null if trading)
+  </ParamField>
+  
+  <ParamField path="params.drawdownState" type="object | null">
+    Full state from DrawdownTracker.getState(): `{ bankroll, drawdownPct, coldStreak }`
+  </ParamField>
+</ParamField>
+
+<ResponseField name="returns" type="Promise<void>">
+  Async - waits for onIntervalClose callback to complete when intervals transition
+</ResponseField>
+
+**Example:**
+```javascript
+// From src/index.js:206-219
+await tracker.tick({
+  currentPrice: lastPrice,
+  strikePrice,
+  prediction,
+  rawPrediction,
+  epochTimestamp: epochTs,
+  timeRemainingSeconds: remainingSec,
+  qMarket,
+  evResult,
+  betResult,
+  drawdownLevel: drawdownTracker.getLevel(),
+  abstentionReason: abstention?.reason ?? null,
+  drawdownState: drawdownTracker.getState(),
+})
+```
+
+**Behavior:**
+
+1. **Epoch transition detection**: When `epochTimestamp` changes:
+   - **Close previous interval** (if exists and `currentPrice` is available):
+     - Sets `finalPrice = currentPrice`
+     - Determines `result`: `'UP'` if `currentPrice > strikePrice`, else `'DOWN'`
+     - Evaluates `predictionCorrect` and `earlyPredictionCorrect`
+     - Calculates `priceDelta` and `priceMovePct`
+     - Sets `closedAt` timestamp (ISO string)
+     - Adds to history
+     - Calls `onIntervalClose(record)` (awaits completion)
+   - **Start new interval**:
+     - Creates fresh IntervalRecord with `index = nextIndex++`
+     - Initializes all fields to null
+     - Calls `onIntervalStart(epochTimestamp, index)`
+
+2. **Between transitions**:
+   - Updates `livePrediction` every tick (for display)
+   - Back-fills `strikePrice` when it arrives late
+   - **Early capture** (once at ≤60s remaining):
+     - Stores `earlyPrediction` snapshot (uses `rawPrediction` to avoid filter blocking)
+     - Records model factors: `volatility`, `momentum`, `reversion`, `calibrated`
+     - Records market data: `qMarket`, `evAtCapture`, `edge`, `margin`, `evSide`
+     - Records bet details: `betSize`, `fullKelly`, `alpha`, `betSide`, `betCapped` (only when `prediction` exists)
+     - Records risk state: `drawdownLevel`, `bankroll`, `drawdownPct`, `coldStreak`
+     - Records `abstentionReason` and `timeRemainingAtCapture`
+   - **Final capture** (once at ≤30s remaining):
+     - Stores `prediction` snapshot for final evaluation
+
+<Note>
+**Why two prediction snapshots?**
+- `earlyPrediction` (60s): Captured early for recording/calibration (uses `rawPrediction` before filters)
+- `prediction` (30s): Captured closer to expiry for outcome evaluation
+</Note>
+
+---
+
+#### getCurrentInterval()
+
+Get the currently active interval record.
+
+<ResponseField name="returns" type="object | null">
+  The currently active IntervalRecord, or null if no tick has been processed yet. See [IntervalRecord structure](/api/data-model#intervalrecord) for complete field reference.
+</ResponseField>
+
+**Example:**
+```javascript
+const current = tracker.getCurrentInterval()
+if (current) {
+  console.log(`Interval ${current.index} - ${current.result}`)
+  if (current.livePrediction) {
+    console.log(`Live prediction: ${current.livePrediction.direction} (${current.livePrediction.probability})`)
+  }
+}
+```
+
+**From src/index.js:**
+```javascript
+// Render display with current interval
+display.render({
+  livePrice: lastPrice,
+  strikePrice,
+  timeRemaining: { minutes, seconds },
+  prediction,
+  rawPrediction,
+  abstention,
+  history: tracker.getHistory(),
+  currentInterval: tracker.getCurrentInterval(),  // Current interval for header
+  connectionStatus,
+  qMarket,
+  evResult,
+  polymarketStatus,
+  betResult,
+  drawdownState: drawdownTracker.getState()
+})
+```
+
+---
+
+#### getHistory()
+
+Get all closed intervals from this session.
+
+<ResponseField name="returns" type="array">
+  Array of all closed IntervalRecord objects accumulated this session. Empty array if no intervals have closed yet.
+</ResponseField>
+
+**Example:**
+```javascript
+const history = tracker.getHistory()
+console.log(`Total intervals: ${history.length}`)
+
+const correct = history.filter(h => h.earlyPredictionCorrect === true).length
+const total = history.filter(h => h.earlyPredictionCorrect != null).length
+if (total > 0) {
+  console.log(`Accuracy: ${(correct / total * 100).toFixed(1)}%`)
+}
+```
+
+**From src/index.js:**
+```javascript
+// Calculate Brier score from history
+const history = tracker.getHistory()
+const earlyPreds = history.filter(h => h.earlyPredictionCorrect != null)
+const predCount = earlyPreds.length
+const brierScore = predCount > 0
+  ? earlyPreds.reduce((sum, h) => {
+      const p = h.earlyPrediction?.probability ?? 0.5
+      const o = h.earlyPredictionCorrect ? 1 : 0
+      return sum + (p - o) ** 2
+    }, 0) / predCount
+  : 1.0
+```
+
+---
+
+#### loadHistory()
+
+Restores previously persisted records into the tracker.
+
+Use this on startup to load saved history from disk so that indices continue from where they left off.
+
+<ParamField path="records" type="array" required>
+  Array of IntervalRecord objects loaded from HistoryStore
+</ParamField>
+
+<ResponseField name="returns" type="void">
+  No return value. Updates internal state.
+</ResponseField>
+
+**Example:**
+```javascript
+import { HistoryStore } from './tracker/history.js'
+import { IntervalTracker } from './tracker/interval.js'
+
+const store = new HistoryStore({ filePath: 'data/history.json' })
+const savedHistory = await store.load()
+
+const tracker = new IntervalTracker({
+  onIntervalClose: async (record) => {
+    await store.append(record)
+  }
+})
+
+tracker.loadHistory(savedHistory)  // Restore previous session
+```
+
+**From src/index.js:**
+```javascript
+// Load history on startup
+const store = new HistoryStore({ filePath: config.storage.historyPath })
+const savedHistory = await store.load()
+
+const tracker = new IntervalTracker({ /* ... */ })
+tracker.loadHistory(savedHistory)
+```
+
+**Side effects:**
+- Replaces internal history array
+- Sets next index to `max(record.index) + 1` to continue sequential numbering
+
+---
+
+## HistoryStore
+
+Persistence layer for interval history records (JSON file on disk).
+
+**Source:** `src/tracker/history.js:7`
+
+### Constructor
+
+```javascript
+import { HistoryStore } from './tracker/history.js'
+
+const store = new HistoryStore({ 
+  filePath: 'data/history.json' 
+})
+```
+
+<ParamField path="opts" type="object">
+  Configuration options
+  
+  <ParamField path="opts.filePath" type="string">
+    Path to the JSON file where interval records are persisted. Defaults to `'data/history.json'`. Parent directories are created automatically.
+  </ParamField>
+</ParamField>
+
+### Methods
+
+#### load()
+
+Reads the persisted history from disk.
+
+<ResponseField name="returns" type="Promise<array>">
+  Array of IntervalRecord objects. Returns an empty array when the file does not exist yet.
+</ResponseField>
+
+**Throws:** Re-throws any filesystem error that is **not** ENOENT (file not found)
+
+**Example:**
+```javascript
+const store = new HistoryStore({ filePath: 'data/history.json' })
+
+try {
+  const records = await store.load()
+  console.log(`Loaded ${records.length} intervals from disk`)
+} catch (error) {
+  console.error(`Failed to load history: ${error.message}`)
+}
+```
+
+**From src/index.js:**
+```javascript
+const store = new HistoryStore({ filePath: config.storage.historyPath })
+const savedHistory = await store.load()
+```
+
+---
+
+#### save()
+
+Overwrites the history file with the given records array.
+
+<ParamField path="records" type="array" required>
+  Full array of IntervalRecord objects to persist
+</ParamField>
+
+<ResponseField name="returns" type="Promise<void>">
+  Async - completes when file is written
+</ResponseField>
+
+**Side effects:**
+- Creates parent directory tree if it doesn't exist (recursive)
+- Overwrites existing file
+- Writes formatted JSON with 2-space indentation
+
+**Example:**
+```javascript
+const records = tracker.getHistory()
+await store.save(records)
+console.log('History saved to disk')
+```
+
+---
+
+#### append()
+
+Convenience method: loads existing records, appends one, and saves.
+
+<ParamField path="record" type="object" required>
+  A single IntervalRecord to append
+</ParamField>
+
+<ResponseField name="returns" type="Promise<void>">
+  Async - completes when file is updated
+</ResponseField>
+
+**Example:**
+```javascript
+const tracker = new IntervalTracker({
+  onIntervalClose: async (record) => {
+    await store.append(record)  // Atomically append to file
+  }
+})
+```
+
+**From src/index.js:**
+```javascript
+const tracker = new IntervalTracker({
+  onIntervalClose: async (record) => {
+    await store.append(record)
+    // ... feed engine, etc.
+  }
+})
+```
+
+**Implementation:**
+```javascript
+async append(record) {
+  const records = await this.load()
+  records.push(record)
+  await this.save(records)
+}
+```
+
+<Warning>
+`append()` performs a full read-modify-write cycle. For high-frequency appends, consider batching or using a database instead of JSON files.
+</Warning>
+
+---
+
+## Integration Example
+
+Complete setup with engine feedback and persistence:
+
+```javascript
+import { IntervalTracker } from './tracker/interval.js'
+import { HistoryStore } from './tracker/history.js'
+import { PredictionEngine } from './engine/predictor.js'
+import { DrawdownTracker } from './risk/drawdown-tracker.js'
+import config from './config.js'
+
+// 1. Create persistence layer
+const store = new HistoryStore({ 
+  filePath: config.storage.historyPath 
+})
+const savedHistory = await store.load()
+
+// 2. Create prediction engine
+const engine = new PredictionEngine()
+
+// 3. Create risk tracker
+const drawdownTracker = new DrawdownTracker()
+
+// 4. Create interval tracker with lifecycle hooks
+const tracker = new IntervalTracker({
+  onIntervalClose: async (record) => {
+    // Persist to disk
+    await store.append(record)
+    
+    // Feed outcome to engine for learning
+    if (record.earlyPrediction && record.earlyPredictionCorrect != null) {
+      engine.recordOutcome(
+        record.earlyPredictionCorrect,
+        record.earlyPrediction.probability
+      )
+      
+      // Update risk tracking
+      drawdownTracker.recordOutcome(
+        record.earlyPredictionCorrect,
+        record.earlyPrediction.probability
+      )
+      
+      if (record.betSize != null && record.betSize > 0) {
+        drawdownTracker.recordTrade(
+          record.betSize,
+          record.earlyPredictionCorrect
+        )
+      }
+    }
+  },
+  
+  onIntervalStart: () => {
+    // Reset momentum (not volatility) at interval boundaries
+    engine.resetMomentum()
+  }
+})
+
+// 5. Load previous history
+tracker.loadHistory(savedHistory)
+
+// 6. Main loop
+while (true) {
+  const epochTs = getCurrent5mTimestamp()
+  const nowSec = Math.floor(Date.now() / 1000)
+  const remainingSec = (epochTs + 300) - nowSec
+  
+  // ... fetch prices, make prediction ...
+  
+  await tracker.tick({
+    currentPrice: lastPrice,
+    strikePrice,
+    prediction,
+    rawPrediction,
+    epochTimestamp: epochTs,
+    timeRemainingSeconds: remainingSec,
+    qMarket,
+    evResult,
+    betResult,
+    drawdownLevel: drawdownTracker.getLevel(),
+    abstentionReason: abstention?.reason ?? null,
+    drawdownState: drawdownTracker.getState()
+  })
+  
+  await new Promise(r => setTimeout(r, 1000))
+}
+```
+
+## Performance Considerations
+
+### File I/O
+
+- **Read latency**: ~1-5ms for typical history files (< 1MB)
+- **Write latency**: ~5-20ms depending on disk speed
+- **Append operation**: Full read-modify-write (O(n) where n = record count)
+
+### Memory Usage
+
+- ~1KB per IntervalRecord (60 fields, mostly nulls)
+- 1 day = 288 intervals = ~300KB
+- 1 month = ~9MB
+- 1 year = ~105MB
+
+### Optimization Tips
+
+1. **Use append() for real-time**: It's designed for onIntervalClose callbacks
+2. **Batch saves for bulk operations**: Use `save()` directly when importing/exporting
+3. **Archive old data**: Move records older than 30 days to separate files
+4. **Consider SQLite**: For >100K records, switch to a database for better performance
+
+## See Also
+
+- [Data Model](/api/data-model) - Complete IntervalRecord field reference
+- [PredictionEngine](/api/prediction-engine) - How to feed outcomes back to the engine
+- [Configuration](/customize/configuration) - Storage path settings

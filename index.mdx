@@ -1,97 +1,204 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: Introduction
+description: Real-time BTC price prediction engine for Polymarket 5-minute binary markets
+mode: custom
 ---
 
-## Setting up
+<div className="relative min-h-[500px] bg-gradient-to-br from-[#0f1117] via-[#1a1d27] to-[#0f1117] dark:from-[#0f1117] dark:via-[#1a1d27] dark:to-[#0f1117] py-20 overflow-hidden">
+  {/* Background pattern */}
+  <div className="absolute inset-0 opacity-10">
+    <div className="absolute top-0 left-0 w-96 h-96 bg-[#10b981] rounded-full filter blur-3xl"></div>
+    <div className="absolute bottom-0 right-0 w-96 h-96 bg-[#10b981] rounded-full filter blur-3xl"></div>
+  </div>
 
-Get your documentation site up and running in minutes.
+  <div className="relative max-w-6xl mx-auto px-6 sm:px-8">
+    <div className="text-center">
+      {/* Title */}
+      <h1 className="text-4xl sm:text-5xl lg:text-6xl font-bold text-white mb-6">
+        Polymarket Bot
+      </h1>
+      
+      {/* Subtitle */}
+      <p className="text-lg sm:text-xl text-gray-300 dark:text-gray-300 max-w-3xl mx-auto mb-10">
+        Real-time BTC price prediction engine for Polymarket 5-minute binary markets using Black-Scholes probability models, EWMA volatility estimation, and momentum-based adjustments
+      </p>
 
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
+      {/* CTA Buttons */}
+      <div className="flex flex-wrap items-center justify-center gap-4">
+        <a 
+          href="/quickstart" 
+          className="inline-flex items-center px-6 py-3 bg-[#10b981] hover:bg-[#059669] text-white font-semibold rounded-lg transition-colors no-underline"
+        >
+          Get Started
+        </a>
+        <a 
+          href="/concepts/how-predictions-work" 
+          className="inline-flex items-center px-6 py-3 border border-white/30 bg-white/10 hover:bg-white/20 text-white font-semibold rounded-lg transition-colors no-underline"
+        >
+          How It Works
+        </a>
+      </div>
+    </div>
+  </div>
+</div>
 
-## Make it yours
+{/* Key Features Section */}
+<div className="mt-16 mb-16 max-w-5xl mx-auto px-6">
+  <h2 className="text-3xl font-bold text-gray-900 dark:text-white mb-4">What it does</h2>
+  <p className="text-base text-gray-600 dark:text-gray-400 mb-8">
+    Monitor live BTC prices, predict binary market outcomes, and identify positive Expected Value opportunities using sophisticated mathematical models
+  </p>
 
-Design a docs site that looks great and empowers your users.
+  <CardGroup cols={3}>
+    <Card title="Real-time monitoring" icon="chart-line" href="/concepts/data-sources">
+      WebSocket feed from Polymarket's Chainlink oracle for live BTC/USD prices with spike guards and NaN filtering
+    </Card>
+    <Card title="Mathematical predictions" icon="calculator" href="/concepts/how-predictions-work">
+      Black-Scholes binary options combined with EWMA volatility and momentum signals in logit space
+    </Card>
+    <Card title="Risk management" icon="shield-halved" href="/concepts/risk-management">
+      Fractional Kelly criterion position sizing with 4-level drawdown tracking and cold-streak detection
+    </Card>
+    <Card title="7-condition abstention" icon="hand" href="/concepts/abstention-system">
+      Intelligent system avoids trading when the model has no statistical edge
+    </Card>
+    <Card title="Model calibration" icon="sliders" href="/engine/calibration">
+      Platt sigmoid recalibration auto-activates at 200+ samples to correct systematic bias
+    </Card>
+    <Card title="Comprehensive metrics" icon="chart-bar" href="/data/metrics">
+      Brier Score, Log Loss, Murphy decomposition, runs test, and confidence band analysis
+    </Card>
+  </CardGroup>
+</div>
 
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
-  </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
-  </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
-  </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
-  </Card>
-</Columns>
+{/* Quick Start Section */}
+<div className="mt-16 mb-16 max-w-5xl mx-auto px-6">
+  <h2 className="text-3xl font-bold text-gray-900 dark:text-white mb-4">Quick start</h2>
+  <p className="text-base text-gray-600 dark:text-gray-400 mb-8">
+    Get the bot running in less than 5 minutes
+  </p>
 
-## Create beautiful pages
+  <Steps>
+    <Step title="Install dependencies">
+      Clone the repository and install packages using your preferred package manager:
+      
+      ```bash
+      git clone https://github.com/joicodev/polymarket-bot.git
+      cd polymarket-bot
+      pnpm install
+      ```
+    </Step>
+    
+    <Step title="Start the prediction engine">
+      Run the bot to begin monitoring BTC prices and generating predictions:
+      
+      ```bash
+      pnpm start
+      ```
+      
+      The console will display real-time predictions, model confidence, and interval results.
+    </Step>
+    
+    <Step title="Review predictions and metrics">
+      Watch the live output showing:
+      - Current BTC price vs strike price
+      - Model prediction with confidence level
+      - Expected Value vs market prices
+      - Historical accuracy and abstention reasons
+      
+      Press `Ctrl+C` to stop the bot gracefully.
+    </Step>
+  </Steps>
+</div>
 
-Everything you need to create world-class documentation.
+{/* Technical Overview Section */}
+<div className="mt-16 mb-16 max-w-5xl mx-auto px-6">
+  <h2 className="text-3xl font-bold text-gray-900 dark:text-white mb-4">How predictions work</h2>
+  <p className="text-base text-gray-600 dark:text-gray-400 mb-8">
+    The engine combines three mathematical models in logit space for sound probability adjustments
+  </p>
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+  <Accordion title="Black-Scholes binary option probability">
+    The base probability uses distance to strike, realized volatility, and time remaining:
+    
+    ```
+    P(BTC > Strike) = N(d2)
+    d2 = [ln(S0/K) - (sigma^2/2)*T] / (sigma * sqrt(T))
+    ```
+    
+    Where `N(d2)` is the cumulative standard normal distribution evaluated at `d2`.
+  </Accordion>
 
-## Need inspiration?
+  <Accordion title="EWMA volatility estimation">
+    Exponentially weighted moving average of realized volatility with lambda=0.94, normalized to per-second units:
+    
+    ```
+    sigma = sqrt(EWMA(r^2 / dt))
+    ```
+    
+    Tracks volatility history for anomalous regime detection.
+  </Accordion>
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+  <Accordion title="Logit-space combination">
+    Momentum and mean reversion adjustments applied in log-odds space, then mapped back to probability:
+    
+    ```
+    finalProb = sigmoid(logit(baseProb) + w_momentum * ROC + w_reversion * deviation)
+    ```
+    
+    This ensures probabilities remain mathematically sound within (0,1) bounds.
+  </Accordion>
+
+  <Accordion title="7-condition abstention system">
+    The model abstains from trading when it has no edge:
+    
+    1. **Insufficient data** - Less than 50 price ticks
+    2. **Dead zone** - Base probability within 10% of 50%
+    3. **Anomalous volatility** - Sigma exceeds 2x mean
+    4. **Cold streak** - Rolling accuracy below 40%
+    5. **Insufficient EV** - Expected Value below 5%
+    6. **Insufficient margin** - Edge below 15 percentage points
+    7. **Drawdown suspended** - Drawdown at red or critical level
+  </Accordion>
+</div>
+
+{/* Documentation Navigation */}
+<div className="mt-16 mb-16 max-w-5xl mx-auto px-6">
+  <h2 className="text-3xl font-bold text-gray-900 dark:text-white mb-4">Explore the documentation</h2>
+  <p className="text-base text-gray-600 dark:text-gray-400 mb-8">
+    Deep dive into the prediction engine, configuration options, and API reference
+  </p>
+
+  <CardGroup cols={2}>
+    <Card title="Core concepts" icon="lightbulb" href="/concepts/overview">
+      Understand how the prediction engine works, data sources, and risk management strategies
+    </Card>
+    <Card title="Configuration" icon="gear" href="/configuration/config-reference">
+      Tune parameters for EWMA lambda, logit weights, abstention thresholds, and risk limits
+    </Card>
+    <Card title="Prediction engine" icon="brain" href="/engine/overview">
+      Technical reference for Black-Scholes, volatility, momentum, and calibration modules
+    </Card>
+    <Card title="API reference" icon="code" href="/api/prediction-engine">
+      Complete API documentation for all public classes and methods
+    </Card>
+  </CardGroup>
+</div>
+
+{/* CTA Footer */}
+<div className="mt-20 mb-16 max-w-5xl mx-auto px-6">
+  <div className="bg-gradient-to-r from-[#10b981]/10 to-[#059669]/10 dark:from-[#10b981]/10 dark:to-[#059669]/10 border border-[#10b981]/20 dark:border-[#10b981]/20 rounded-2xl p-8 text-center">
+    <h2 className="text-2xl font-bold text-gray-900 dark:text-white mb-4">
+      Ready to start predicting?
+    </h2>
+    <p className="text-base text-gray-600 dark:text-gray-400 mb-6 max-w-2xl mx-auto">
+      Follow the quickstart guide to get the prediction engine running on your machine
+    </p>
+    <a 
+      href="/quickstart" 
+      className="inline-flex items-center px-6 py-3 bg-[#10b981] hover:bg-[#059669] text-white font-semibold rounded-lg transition-colors no-underline"
+    >
+      Get Started
+    </a>
+  </div>
+</div>

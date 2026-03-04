@@ -1,0 +1,316 @@
+---
+title: Installation
+description: Complete setup guide for the Polymarket BTC prediction bot
+---
+
+Detailed installation instructions for the Polymarket Bot, including prerequisites, dependencies, and environment setup.
+
+## Prerequisites
+
+<Steps>
+  <Step title="Node.js 18+">
+    The bot uses ES modules and requires Node.js 18 or higher.
+
+    <CodeGroup>
+      ```bash macOS (Homebrew)
+      brew install node
+      ```
+
+      ```bash Ubuntu/Debian
+      curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+      sudo apt-get install -y nodejs
+      ```
+
+      ```bash Windows (winget)
+      winget install OpenJS.NodeJS
+      ```
+    </CodeGroup>
+
+    Verify installation:
+
+    ```bash
+    node --version  # Should be v18.0.0 or higher
+    ```
+  </Step>
+
+  <Step title="pnpm package manager">
+    Install pnpm for efficient dependency management:
+
+    ```bash
+    npm install -g pnpm
+    ```
+
+    <Note>
+      You can also use `npm` or `yarn`, but the project uses pnpm by default.
+    </Note>
+  </Step>
+
+  <Step title="Git">
+    Required to clone the repository:
+
+    ```bash
+    git --version
+    ```
+
+    If not installed, download from [git-scm.com](https://git-scm.com/downloads).
+  </Step>
+</Steps>
+
+## Installation
+
+<Steps>
+  <Step title="Clone repository">
+    ```bash
+    git clone <your-repo-url>
+    cd polymarket-bot
+    ```
+  </Step>
+
+  <Step title="Install dependencies">
+    ```bash
+    pnpm install
+    ```
+
+    This installs two production dependencies:
+    - **ws** (v8.19.0+) - WebSocket client for Chainlink price feed
+    - **chalk** (v5.6.2+) - Terminal UI with colors
+
+    And one dev dependency:
+    - **@types/ws** (v8.18.1+) - TypeScript definitions for WebSocket types
+  </Step>
+
+  <Step title="Verify installation">
+    Check that the bot can start:
+
+    ```bash
+    node src/index.js
+    ```
+
+    You should see the live interface with WebSocket connecting to Polymarket's Chainlink oracle.
+
+    <Note>
+      The bot will create `data/` directory automatically on first run for storing history and logs.
+    </Note>
+  </Step>
+</Steps>
+
+## Project structure
+
+After installation, your project structure will look like:
+
+```
+polymarket-bot/
+├── src/
+│   ├── index.js              # Main orchestrator and event loop
+│   ├── config.js             # Configuration loader
+│   ├── feeds/
+│   │   ├── chainlink.js      # WebSocket feed for live BTC price
+│   │   ├── vatic.js          # Strike price API client
+│   │   └── polymarket.js     # Market discovery + EV calculator
+│   ├── engine/
+│   │   ├── probability.js    # Black-Scholes binary option model
+│   │   ├── volatility.js     # EWMA volatility estimator
+│   │   ├── momentum.js       # ROC and mean reversion
+│   │   ├── predictor.js      # Combined prediction engine
+│   │   ├── calibration.js    # Platt sigmoid recalibration
+│   │   └── metrics.js        # Brier, Log Loss, Murphy, bands
+│   ├── tracker/
+│   │   ├── interval.js       # 5-minute interval lifecycle
+│   │   └── history.js        # JSON persistence
+│   ├── reporter/
+│   │   └── daily.js          # Daily report generator
+│   ├── risk/
+│   │   ├── position-sizer.js # Fractional Kelly bet sizing
+│   │   └── drawdown-tracker.js # 4-level risk management
+│   ├── ui/
+│   │   └── display.js        # Console UI renderer
+│   └── logger/
+│       ├── logger.js         # Structured JSON logger
+│       └── tick-logger.js    # Raw tick JSONL writer
+├── config/
+│   └── default.json          # Default configuration
+├── data/                     # Auto-created on first run
+│   ├── history.json          # Persistent interval history
+│   ├── logs/                 # Daily log files
+│   └── ticks-*.jsonl         # Raw tick data
+├── package.json
+└── README.md
+```
+
+## Configuration
+
+The bot works out of the box with default settings in `config/default.json`. Key parameters:
+
+<Tabs>
+  <Tab title="Engine">
+    ```json
+    {
+      "engine": {
+        "ewma": {
+          "lambda": 0.94
+        },
+        "abstention": {
+          "minTicks": 50,
+          "deadZone": 0.10,
+          "minAccuracy": 0.40,
+          "minEV": 0.05,
+          "minMargin": 0.15
+        }
+      }
+    }
+    ```
+
+    - **lambda** - EWMA decay factor (0.94 = standard)
+    - **minTicks** - Minimum data points before trading (50)
+    - **deadZone** - Abstain if base prob within ±10% of 50%
+    - **minAccuracy** - Suspend if rolling accuracy < 40%
+    - **minEV** - Minimum Expected Value (5%)
+    - **minMargin** - Minimum edge in pp (15pp)
+  </Tab>
+
+  <Tab title="Data feeds">
+    ```json
+    {
+      "feeds": {
+        "chainlink": {
+          "spikeThreshold": 0.10
+        },
+        "polymarket": {
+          "gammaBaseUrl": "https://gamma-api.polymarket.com",
+          "clobBaseUrl": "https://clob.polymarket.com",
+          "enabled": true
+        }
+      }
+    }
+    ```
+
+    - **spikeThreshold** - Ignore price jumps > 10%
+    - **gammaBaseUrl** - Polymarket event discovery API
+    - **clobBaseUrl** - CLOB for market prices
+  </Tab>
+
+  <Tab title="Risk management">
+    ```json
+    {
+      "risk": {
+        "bankroll": 100,
+        "maxBetPct": 0.05,
+        "minBetUsd": 1,
+        "kellyFraction": 0.25,
+        "drawdown": {
+          "yellowPct": 0.10,
+          "redPct": 0.20,
+          "criticalPct": 0.30
+        }
+      }
+    }
+    ```
+
+    - **bankroll** - Starting capital ($100)
+    - **maxBetPct** - Max bet as % of bankroll (5%)
+    - **kellyFraction** - Fractional Kelly (0.25 = quarter Kelly)
+    - **drawdown** - Risk level thresholds
+  </Tab>
+</Tabs>
+
+<Note>
+  You can modify `config/default.json` to customize behavior. The bot loads this file at startup via `src/config.js`.
+</Note>
+
+## Running the bot
+
+<CodeGroup>
+  ```bash Production mode
+  pnpm start
+  ```
+
+  ```bash Development mode (auto-reload)
+  pnpm dev
+  ```
+
+  ```bash Generate today's report
+  pnpm report
+  ```
+
+  ```bash Report for specific date
+  node src/reporter/daily.js 2026-02-23
+  ```
+</CodeGroup>
+
+## Data sources
+
+The bot connects to these external services:
+
+| Source | Purpose | Endpoint |
+|--------|---------|----------|
+| **Polymarket Chainlink** | Live BTC/USD price | `wss://ws-live-data.polymarket.com` |
+| **Vatic Trading API** | Strike prices | `api.vatic.trading/api/v1/targets/timestamp` |
+| **Polymarket Gamma API** | Market discovery | `gamma-api.polymarket.com/events` |
+| **Polymarket CLOB** | Market prices | `clob.polymarket.com/price` |
+
+<Note>
+  All data sources are public APIs. No authentication required.
+</Note>
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="WebSocket connection fails">
+    If you see connection errors:
+
+    1. Check your internet connection
+    2. Verify Polymarket's WebSocket is available: `wss://ws-live-data.polymarket.com`
+    3. Check for firewall blocking WebSocket connections
+    4. The bot automatically reconnects on disconnect
+  </Accordion>
+
+  <Accordion title="Module not found errors">
+    If you see ESM import errors:
+
+    ```bash
+    # Reinstall dependencies
+    rm -rf node_modules
+    pnpm install
+    ```
+
+    Ensure `package.json` has `"type": "module"`.
+  </Accordion>
+
+  <Accordion title="No data directory">
+    The `data/` directory is created automatically on first run. If missing:
+
+    ```bash
+    mkdir -p data/logs
+    ```
+
+    The bot will create `history.json` and log files as needed.
+  </Accordion>
+
+  <Accordion title="Strike price API errors">
+    If Vatic Trading API is unavailable:
+
+    - The bot will retry automatically
+    - Check API status at `api.vatic.trading`
+    - Verify your system clock is synchronized (API uses timestamps)
+  </Accordion>
+</AccordionGroup>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Get the bot running in 5 minutes
+  </Card>
+  
+  <Card title="Configuration" icon="gear" href="/configuration/config-reference">
+    Customize engine parameters and risk settings
+  </Card>
+  
+  <Card title="How it works" icon="brain" href="/concepts/how-predictions-work">
+    Understanding Black-Scholes, EWMA, and momentum models
+  </Card>
+  
+  <Card title="API reference" icon="code" href="/api/prediction-engine">
+    Data feeds, prediction engine, and risk management APIs
+  </Card>
+</CardGroup>

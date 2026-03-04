@@ -1,0 +1,572 @@
+---
+title: Data Feeds
+description: Real-time price streaming (ChainlinkFeed), strike price retrieval (Vatic), and market price discovery (Polymarket)
+---
+
+## Overview
+
+The Polymarket Bot integrates three external data sources:
+
+1. **ChainlinkFeed** - Real-time BTC/USD price stream via WebSocket
+2. **Vatic API** - 5-minute strike (target) prices for binary options
+3. **Polymarket API** - Market discovery and implied probability prices
+
+Each feed is designed for resilience, automatic reconnection, and rate limiting.
+
+---
+
+## ChainlinkFeed
+
+WebSocket client for Polymarket's Chainlink BTC/USD real-time price stream.
+
+**Source:** `src/feeds/chainlink.js:22`
+
+### Constructor
+
+```javascript
+import { ChainlinkFeed } from './feeds/chainlink.js'
+
+const feed = new ChainlinkFeed({
+  onTick: (tick) => {
+    console.log(`Price: ${tick.price} at ${tick.timestamp}`)
+  },
+  onStatus: (status) => {
+    console.log(`Connection: ${status}`)
+  }
+})
+```
+
+<ParamField path="opts" type="object" required>
+  Configuration options
+  
+  <ParamField path="opts.onTick" type="function" required>
+    Called with `{ timestamp: number, price: number }` every time a new BTC/USD price arrives. Timestamp is in milliseconds (Date.now()).
+  </ParamField>
+  
+  <ParamField path="opts.onStatus" type="function" required>
+    Called with status string: `'connected'` | `'disconnected'` | `'reconnecting'`
+  </ParamField>
+</ParamField>
+
+### Methods
+
+#### start()
+
+Opens the WebSocket connection and begins streaming prices.
+
+<ResponseField name="returns" type="void">
+  No return value. Idempotent - calling start() while already running is a no-op.
+</ResponseField>
+
+**Example:**
+```javascript
+// From src/index.js:52-62
+const feed = new ChainlinkFeed({
+  onTick: (tick) => {
+    tickLogger.write(tick)
+    lastPrice = tick.price
+    engine.feedTick(tick)
+  },
+  onStatus: (status) => {
+    connectionStatus = status
+  }
+})
+feed.start()
+```
+
+**Behavior:**
+- Connects to `wss://ws-live-data.polymarket.com`
+- Subscribes to `crypto_prices_chainlink` topic with filter `{ symbol: 'btc/usd' }`
+- Calls `onTick()` for every valid price update
+- Calls `onStatus('connected')` on successful connection
+- Automatically reconnects on disconnect (3-second delay)
+
+---
+
+#### stop()
+
+Gracefully shuts down the feed.
+
+<ResponseField name="returns" type="void">
+  No return value.
+</ResponseField>
+
+**Side effects:**
+- Clears any pending reconnect timer
+- Closes WebSocket connection
+- Removes all event listeners
+- Calls `onStatus('disconnected')`
+
+---
+
+#### isConnected()
+
+Check current connection state.
+
+<ResponseField name="returns" type="boolean">
+  True when the underlying WebSocket is in the OPEN state, false otherwise.
+</ResponseField>
+
+**Example:**
+```javascript
+if (feed.isConnected()) {
+  console.log('Ready to receive prices')
+}
+```
+
+### Spike Protection
+
+The feed validates incoming ticks and rejects:
+- Non-finite or negative prices
+- Spike prices that deviate >10% from the last valid price (configurable via `config.feeds.chainlink.spikeThreshold`)
+
+**Source:** `src/feeds/chainlink.js:98-111`
+
+Invalid ticks are logged but do not trigger `onTick()` callbacks.
+
+### Configuration
+
+```json
+{
+  "feeds": {
+    "chainlink": {
+      "spikeThreshold": 0.10  // Reject ticks deviating >10% from last valid price
+    }
+  }
+}
+```
+
+---
+
+## Vatic API
+
+Pure functions for fetching BTC 5-minute strike (target) prices.
+
+**Source:** `src/feeds/vatic.js`
+
+### getCurrent5mTimestamp()
+
+Returns the current Unix timestamp aligned to the most recent 5-minute boundary.
+
+<ResponseField name="returns" type="number">
+  Epoch seconds, divisible by 300. Example: if now is 12:07:33 UTC, returns the epoch for 12:05:00 UTC.
+</ResponseField>
+
+**Example:**
+```javascript
+import { getCurrent5mTimestamp } from './feeds/vatic.js'
+
+const epochTs = getCurrent5mTimestamp()
+console.log(epochTs)  // e.g., 1733227500 (2024-12-03 12:05:00 UTC)
+```
+
+**Source:** `src/feeds/vatic.js:14`
+
+**Implementation:**
+```javascript
+export function getCurrent5mTimestamp() {
+  const nowSec = Math.floor(Date.now() / 1000)
+  return Math.floor(nowSec / 300) * 300
+}
+```
+
+---
+
+### fetchStrikePrice()
+
+Fetches the BTC 5-minute strike (target) price for a given epoch timestamp.
+
+<ParamField path="epochTimestamp" type="number" required>
+  Unix timestamp in seconds. Should be aligned to a 5-minute boundary (divisible by 300) for meaningful data.
+</ParamField>
+
+<ResponseField name="returns" type="Promise<object>">
+  Strike price result
+  
+  <ResponseField name="strikePrice" type="number | null">
+    The strike price in USD, or null if unavailable. Extracted from `target_price`, `target`, or `price` fields in API response.
+  </ResponseField>
+  
+  <ResponseField name="rawData" type="object">
+    Full JSON response from Vatic API for debugging/logging
+  </ResponseField>
+</ResponseField>
+
+**Throws:** `Error` on non-2xx HTTP responses (message includes status code)
+
+**Example:**
+```javascript
+import { getCurrent5mTimestamp, fetchStrikePrice } from './feeds/vatic.js'
+
+const epochTs = getCurrent5mTimestamp()
+try {
+  const { strikePrice, rawData } = await fetchStrikePrice(epochTs)
+  console.log(`Strike for ${epochTs}: $${strikePrice}`)
+} catch (error) {
+  console.error(`Vatic API error: ${error.message}`)
+}
+```
+
+**From src/index.js:**
+```javascript
+// Fetch strike (cached per epoch)
+if (epochTs !== cachedStrike.epoch) {
+  try {
+    const result = await fetchStrikePrice(epochTs)
+    cachedStrike = { 
+      epoch: epochTs, 
+      price: result.strikePrice, 
+      rawData: result.rawData 
+    }
+  } catch (e) { 
+    logger.warn('Vatic strike fetch failed', { 
+      epoch: epochTs, 
+      error: e.message 
+    }) 
+  }
+}
+const strikePrice = cachedStrike.price
+```
+
+**API endpoint:** `https://api.vatic.trading/api/v1/targets/timestamp?asset=btc&type=5min&timestamp={epochTimestamp}`
+
+**Source:** `src/feeds/vatic.js:27`
+
+<Tip>
+Cache strike prices per epoch - they don't change within a 5-minute interval. See `src/index.js:90-96` for caching pattern.
+</Tip>
+
+---
+
+## Polymarket API
+
+Functions for discovering active BTC 5-minute binary markets and fetching live market prices.
+
+**Source:** `src/feeds/polymarket.js`
+
+### discoverActiveMarket()
+
+Discover the active BTC 5-minute binary market for a given epoch.
+
+Constructs the slug from the epoch timestamp and queries Gamma API. Falls back to offset timestamps (±300s) if the primary slug returns empty.
+
+<ParamField path="epochTimestamp" type="number" required>
+  Unix seconds aligned to 5-minute boundary
+</ParamField>
+
+<ResponseField name="returns" type="Promise<object>">
+  Market discovery result
+  
+  <ResponseField name="found" type="boolean">
+    True if an active market was discovered
+  </ResponseField>
+  
+  <ResponseField name="conditionId" type="string">
+    Polymarket condition ID (present when found=true)
+  </ResponseField>
+  
+  <ResponseField name="upTokenId" type="string">
+    CLOB token ID for the "Up" outcome (present when found=true)
+  </ResponseField>
+  
+  <ResponseField name="downTokenId" type="string">
+    CLOB token ID for the "Down" outcome (present when found=true)
+  </ResponseField>
+  
+  <ResponseField name="outcomePrices" type="number[]">
+    Initial outcome prices [upPrice, downPrice] (present when found=true)
+  </ResponseField>
+  
+  <ResponseField name="slug" type="string">
+    Market slug that was successfully matched (present when found=true)
+  </ResponseField>
+</ResponseField>
+
+**Example:**
+```javascript
+import { discoverActiveMarket } from './feeds/polymarket.js'
+import { getCurrent5mTimestamp } from './feeds/vatic.js'
+
+const epochTs = getCurrent5mTimestamp()
+const market = await discoverActiveMarket(epochTs)
+
+if (market.found) {
+  console.log(`Market found: ${market.slug}`)
+  console.log(`Up token: ${market.upTokenId}`)
+  console.log(`Down token: ${market.downTokenId}`)
+} else {
+  console.log('No active market for this epoch')
+}
+```
+
+**From src/index.js:**
+```javascript
+// Discover market once per epoch
+if (epochTs !== cachedMarket.epoch) {
+  try {
+    const mkt = await discoverActiveMarket(epochTs)
+    cachedMarket = { 
+      epoch: epochTs, 
+      data: mkt.found ? mkt : null 
+    }
+    cachedQMarket = { value: null, lastFetchSec: 0 }
+    polymarketStatus = mkt.found ? 'connected' : 'disconnected'
+  } catch (e) {
+    logger.warn('Polymarket discovery failed', { 
+      epoch: epochTs, 
+      error: e.message 
+    })
+    cachedMarket = { epoch: epochTs, data: null }
+    polymarketStatus = 'disconnected'
+  }
+}
+```
+
+**Source:** `src/feeds/polymarket.js:47`
+
+**Discovery strategy:**
+1. Primary slug: `btc-updown-5m-{epochTimestamp}` (e.g., `btc-updown-5m-1733227500`)
+2. Fallback slugs: ±300s offsets (configurable via `config.feeds.polymarket.offsetsFallback`)
+3. Returns first successful match
+
+**Rate limiting:** 1-second minimum interval between requests (throttled internally)
+
+---
+
+### getMarketPrice()
+
+Fetch the current market price (implied probability) for a token.
+
+Uses CLOB `/price` endpoint (NOT `/book`, which can return stale data).
+
+<ParamField path="tokenId" type="string" required>
+  CLOB token ID for the "Up" outcome (from discoverActiveMarket)
+</ParamField>
+
+<ResponseField name="returns" type="Promise<number | null>">
+  Price in (0,1) representing implied probability, or null if unavailable/degenerate
+</ResponseField>
+
+**Example:**
+```javascript
+import { getMarketPrice } from './feeds/polymarket.js'
+
+const market = await discoverActiveMarket(epochTs)
+if (market.found) {
+  const qMarket = await getMarketPrice(market.upTokenId)
+  if (qMarket != null) {
+    console.log(`Market implies ${(qMarket * 100).toFixed(1)}% chance of UP`)
+  }
+}
+```
+
+**From src/index.js:**
+```javascript
+// Poll price every polyPollSec
+if (cachedMarket.data && (nowSec - cachedQMarket.lastFetchSec) >= polyPollSec) {
+  try {
+    const price = await getMarketPrice(cachedMarket.data.upTokenId)
+    if (price != null) {
+      cachedQMarket = { value: price, lastFetchSec: nowSec }
+      qMarket = price
+      polymarketStatus = 'connected'
+    }
+  } catch (e) {
+    logger.warn('Polymarket price fetch failed', { error: e.message })
+  }
+}
+```
+
+**Source:** `src/feeds/polymarket.js:109`
+
+**Degenerate value guards:** Returns null for:
+- Non-finite prices
+- Prices ≤ 0 or ≥ 1
+
+**Rate limiting:** 1-second minimum interval between requests (shared with discoverActiveMarket)
+
+<Tip>
+Poll market prices every 5 seconds (configurable via `config.feeds.polymarket.pollIntervalSec`). Don't fetch on every tick - rate limits apply.
+</Tip>
+
+---
+
+### calculateEV()
+
+Calculate Expected Value comparing model probability `p` against market probability `q`.
+
+<ParamField path="p" type="number" required>
+  Model's predicted probability of "Up" (0-1)
+</ParamField>
+
+<ParamField path="q" type="number" required>
+  Market's implied probability of "Up" (0-1), i.e., price of UP token
+</ParamField>
+
+<ResponseField name="returns" type="object | null">
+  EV calculation result, or null if inputs are degenerate
+  
+  <ResponseField name="evYes" type="number">
+    Expected value of buying YES token: `p/q - 1`
+  </ResponseField>
+  
+  <ResponseField name="evNo" type="number">
+    Expected value of buying NO token: `(1-p)/(1-q) - 1`
+  </ResponseField>
+  
+  <ResponseField name="margin" type="number">
+    Safety margin: `|p - q| / max(p, 1-p)`
+  </ResponseField>
+  
+  <ResponseField name="bestSide" type="'YES' | 'NO'">
+    Which side has higher EV
+  </ResponseField>
+  
+  <ResponseField name="bestEV" type="number">
+    Higher of evYes and evNo
+  </ResponseField>
+  
+  <ResponseField name="ev" type="number">
+    Alias for bestEV (used in main bot logic)
+  </ResponseField>
+  
+  <ResponseField name="edge" type="number">
+    Model edge: `p - q` (positive when model is more bullish than market)
+  </ResponseField>
+</ResponseField>
+
+**Example:**
+```javascript
+import { calculateEV } from './feeds/polymarket.js'
+
+const p = 0.65  // Model predicts 65% chance of UP
+const q = 0.55  // Market prices UP at 55 cents
+
+const ev = calculateEV(p, q)
+if (ev) {
+  console.log(`Best side: ${ev.bestSide}`)
+  console.log(`Expected value: ${(ev.bestEV * 100).toFixed(2)}%`)
+  console.log(`Edge: ${(ev.edge * 100).toFixed(2)}%`)
+  console.log(`Margin: ${(ev.margin * 100).toFixed(2)}%`)
+}
+```
+
+**From src/index.js:**
+```javascript
+// Post-prediction EV filter
+let evResult = null
+if (prediction && qMarket != null) {
+  evResult = calculateEV(prediction.probability, qMarket)
+  if (evResult) {
+    const absCfg = config.engine.abstention
+    if (evResult.bestEV < absCfg.minEV) {
+      abstention = { 
+        abstained: true, 
+        reason: 'insufficient_ev', 
+        volatility: prediction.volatility 
+      }
+      prediction = null
+    } else if (evResult.margin < absCfg.minMargin) {
+      abstention = { 
+        abstained: true, 
+        reason: 'insufficient_margin', 
+        volatility: prediction.volatility 
+      }
+      prediction = null
+    }
+  }
+}
+```
+
+**Source:** `src/feeds/polymarket.js:151`
+
+**Degenerate inputs:** Returns null when `q ≤ 0`, `q ≥ 1`, `p ≤ 0`, or `p ≥ 1`
+
+### Configuration
+
+```json
+{
+  "feeds": {
+    "polymarket": {
+      "gammaBaseUrl": "https://gamma-api.polymarket.com",
+      "clobBaseUrl": "https://clob.polymarket.com",
+      "slugPrefix": "btc-updown-5m-",
+      "pollIntervalSec": 5,
+      "offsetsFallback": [-300, 300],
+      "enabled": true
+    }
+  }
+}
+```
+
+## Integration Example
+
+```javascript
+import { ChainlinkFeed } from './feeds/chainlink.js'
+import { getCurrent5mTimestamp, fetchStrikePrice } from './feeds/vatic.js'
+import { discoverActiveMarket, getMarketPrice, calculateEV } from './feeds/polymarket.js'
+import { PredictionEngine } from './engine/predictor.js'
+
+const engine = new PredictionEngine()
+let lastPrice = null
+let cachedStrike = { epoch: null, price: null }
+let cachedMarket = { epoch: null, data: null }
+let qMarket = null
+
+// Start price feed
+const feed = new ChainlinkFeed({
+  onTick: (tick) => {
+    lastPrice = tick.price
+    engine.feedTick(tick)
+  },
+  onStatus: (status) => console.log(`Chainlink: ${status}`)
+})
+feed.start()
+
+// Main loop
+while (true) {
+  const epochTs = getCurrent5mTimestamp()
+  const nowSec = Math.floor(Date.now() / 1000)
+  
+  // Fetch strike (once per epoch)
+  if (epochTs !== cachedStrike.epoch) {
+    const { strikePrice } = await fetchStrikePrice(epochTs)
+    cachedStrike = { epoch: epochTs, price: strikePrice }
+  }
+  
+  // Discover market (once per epoch)
+  if (epochTs !== cachedMarket.epoch) {
+    const market = await discoverActiveMarket(epochTs)
+    cachedMarket = { epoch: epochTs, data: market.found ? market : null }
+  }
+  
+  // Poll market price (every 5 seconds)
+  if (cachedMarket.data) {
+    qMarket = await getMarketPrice(cachedMarket.data.upTokenId)
+  }
+  
+  // Make prediction
+  if (lastPrice && cachedStrike.price) {
+    const result = engine.predict({
+      currentPrice: lastPrice,
+      strikePrice: cachedStrike.price,
+      timeRemainingSeconds: (epochTs + 300) - nowSec
+    })
+    
+    if (!result.abstained && qMarket) {
+      const ev = calculateEV(result.probability, qMarket)
+      if (ev && ev.bestEV > 0.05) {
+        console.log(`Trade signal: ${ev.bestSide} (EV: ${(ev.bestEV * 100).toFixed(2)}%)`)
+      }
+    }
+  }
+  
+  await new Promise(r => setTimeout(r, 1000))
+}
+```
+
+## See Also
+
+- [PredictionEngine](/api/prediction-engine) - Core prediction logic
+- [Interval Tracker](/api/interval-tracker) - Recording predictions and outcomes
+- [Data Model](/api/data-model) - Complete type definitions
