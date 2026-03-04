@@ -1,0 +1,131 @@
+{
+  "projectType": "data-platform",
+  "projectName": "Polymarket Bot",
+  "projectDescription": "Real-time BTC price prediction engine for Polymarket 5-minute binary markets using Black-Scholes, EWMA volatility, and momentum models.",
+  "theme": "aspen",
+  "primaryColor": "#10b981",
+  "lightColor": null,
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "installation"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/overview",
+              "concepts/how-predictions-work",
+              "concepts/data-sources",
+              "concepts/risk-management",
+              "concepts/abstention-system"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": [
+              "configuration/config-reference",
+              "configuration/tuning-parameters",
+              "configuration/environment-setup"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/reading-output",
+              "guides/daily-reports",
+              "guides/troubleshooting"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Technical Reference",
+        "groups": [
+          {
+            "group": "Prediction Engine",
+            "pages": [
+              "engine/overview",
+              "engine/black-scholes",
+              "engine/volatility",
+              "engine/momentum",
+              "engine/calibration",
+              "engine/predictor"
+            ]
+          },
+          {
+            "group": "Data & Tracking",
+            "pages": [
+              "data/interval-tracking",
+              "data/metrics",
+              "data/history-store",
+              "data/logging"
+            ]
+          },
+          {
+            "group": "Risk Management",
+            "pages": [
+              "risk/position-sizing",
+              "risk/drawdown-tracking",
+              "risk/kelly-criterion"
+            ]
+          },
+          {
+            "group": "API Reference",
+            "pages": [
+              "api/prediction-engine",
+              "api/feeds",
+              "api/interval-tracker",
+              "api/data-model"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Real-time BTC price monitoring via Chainlink oracle WebSocket",
+    "Black-Scholes binary option probability with EWMA volatility",
+    "Logit-space momentum and mean reversion adjustments",
+    "7-condition abstention system to avoid no-edge situations",
+    "Platt sigmoid calibration for probability recalibration",
+    "Expected Value calculation vs Polymarket market prices",
+    "Fractional Kelly criterion position sizing with Brier-tiered alpha",
+    "4-level drawdown risk management (green/yellow/red/critical)",
+    "Comprehensive metrics: Brier Score, Log Loss, Murphy decomposition, runs test",
+    "Daily report generation with Obsidian-compatible markdown",
+    "Structured JSON logging with raw tick data capture"
+  ],
+  "publicApiSurface": [
+    "PredictionEngine.predict()",
+    "PredictionEngine.feedTick()",
+    "PredictionEngine.recordOutcome()",
+    "EWMAVolatility.update()",
+    "EWMAVolatility.getVolatility()",
+    "MomentumAnalyzer.addTick()",
+    "MomentumAnalyzer.getMomentum()",
+    "MomentumAnalyzer.getMeanReversion()",
+    "binaryCallProbability()",
+    "PlattScaler.calibrate()",
+    "IntervalTracker.tick()",
+    "HistoryStore.load()",
+    "HistoryStore.append()",
+    "ChainlinkFeed.start()",
+    "fetchStrikePrice()",
+    "discoverActiveMarket()",
+    "getMarketPrice()",
+    "calculateEV()",
+    "PositionSizer.calculateBet()",
+    "DrawdownTracker.recordOutcome()",
+    "DrawdownTracker.getAdjustments()",
+    "generateDailyReport()"
+  ]
+}
